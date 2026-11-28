@@ -1,5 +1,6 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.responses import RedirectResponse
 
 from app.core.config import settings
 from app.core.database import Base, engine
@@ -43,3 +44,14 @@ async def auth_status():
         "issuer_url": settings.oidc_issuer_url,
         "client_id": settings.oidc_client_id,
     }
+
+
+@app.get("/auth/login")
+async def auth_login():
+    """Initiate Keycloak OIDC login.
+
+    Returns the Keycloak authorization URL for the frontend to redirect the user.
+    """
+    issuer = settings.oidc_issuer_url or "http://localhost:8080/realms/sentinel-lab"
+    auth_url = f"{issuer}/protocol/openid-connect/auth?response_type=code&client_id={settings.oidc_client_id or 'sentinel-lab'}&redirect_uri={settings.oidc_redirect_uri or 'http://localhost:5173/callback'}&scope=openid%20profile"
+    return {"authorization_url": auth_url}
