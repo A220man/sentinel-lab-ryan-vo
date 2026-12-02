@@ -47,3 +47,29 @@ def get_current_user(
             status_code=401,
             detail=f"Invalid authentication credentials: {e}",
         )
+
+
+# Standalone version for use outside Depends (e.g., in route handlers manually)
+def get_current_user_from_token(token: str) -> KeycloakUser:
+    """Decode Keycloak JWT token without Depends wrapper.
+
+    Used by route handlers that extract the token themselves
+    (e.g., from Authorization header or cookies).
+    """
+    try:
+        payload = jwt.decode(
+            token,
+            options={"verify_signature": False},
+            algorithms=["RS256"],
+        )
+        return KeycloakUser(
+            sub=str(payload["sub"]),
+            email=payload.get("email"),
+            preferred_username=payload.get("preferred_username"),
+            name=payload.get("name"),
+        )
+    except JWTError as e:
+        raise HTTPException(
+            status_code=401,
+            detail=f"Invalid authentication credentials: {e}",
+        )

@@ -1,11 +1,12 @@
-from fastapi import FastAPI
+from fastapi import FastAPI, Depends, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.responses import RedirectResponse
+from typing import Optional
 
 from app.core.config import settings
 from app.core.database import Base, engine
+from app.core.auth import oauth2_scheme, get_current_user, get_current_user_from_token, KeycloakUser
 from app.api.routes import router as api_router
-from app.core.auth import oauth2_scheme, get_current_user
 from app.models import Course, Module, Lesson, Roadmap, RoadmapStep
 
 app = FastAPI(
@@ -55,3 +56,27 @@ async def auth_login():
     issuer = settings.oidc_issuer_url or "http://localhost:8080/realms/sentinel-lab"
     auth_url = f"{issuer}/protocol/openid-connect/auth?response_type=code&client_id={settings.oidc_client_id or 'sentinel-lab'}&redirect_uri={settings.oidc_redirect_uri or 'http://localhost:5173/callback'}&scope=openid%20profile"
     return {"authorization_url": auth_url}
+
+
+@app.get("/auth/logout")
+async def auth_logout():
+    """Initiate Keycloak OIDC logout.
+
+    Redirects to Keycloak end_session_endpoint.
+    """
+    issuer = settings.oidc_issuer_url or "http://localhost:8080/realms/sentinel-lab"
+    logout_url = f"{issuer}/protocol/openid-connect/logout?redirect_uri={settings.oidc_redirect_uri or 'http://localhost:5173/'}"
+    return {"logout_url": logout_url}
+
+
+def get_current_user_optional(
+    token: str = Depends(oauth2_scheme),
+) -> Optional[KeycloakUser]:
+    """Optional auth: returns user if token present, else None.
+
+    Used for routes that work both with and without authentication.
+    """
+    try:
+        return get_current_user(token=token)
+    except HTTPException:
+        return None
