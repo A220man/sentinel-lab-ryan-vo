@@ -468,3 +468,109 @@ class TestRoadmapEndpoints:
         assert data["next_course"] is None
         assert data["progress_percentage"] == 100.0
         assert data["total_steps"] == 0
+
+class TestTokenVerification:
+    """Tests for OIDC JWT signature verification (auth-oidc)."""
+
+    def _make_key(self):
+        from jose import jwk as jose_jwk
+        # Generate an RSA key for signing test tokens.
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        from cryptography.hazmat.primitives import serialization
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        priv_pem = key.private_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PrivateFormat.PKCS8,
+            encryption_algorithm=serialization.NoEncryption(),
+        )
+        return priv_pem.decode()
+
+    def test_dev_mode_decodes_without_issuer(self, monkeypatch):
+        from app.core import auth
+        monkeypatch.setattr(auth.settings, "oidc_issuer_url", None)
+        from jose import jwt
+        token = jwt.encode({"sub": "dev-user"}, "secret", algorithm="HS256")
+        user = auth.get_current_user_from_token(token)
+        assert user.sub == "dev-user"
+
+    def test_verified_token_with_matching_kid(self, monkeypatch):
+        from app.core import auth
+        from jose import jwt
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        from cryptography.hazmat.primitives import serialization
+
+        priv = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        priv_pem = priv.private_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PrivateFormat.PKCS8,
+            encryption_algorithm=serialization.NoEncryption(),
+        )
+        pub_numbers = priv.public_key().public_numbers()
+        # Build a minimal JWK from the public numbers.
+        def b64(n):
+            import base64
+            b = n.to_bytes((n.bit_length() + 7) // 8, "big")
+            return base64.urlsafe_b64encode(b).rstrip(b"=").decode()
+        jwk = {
+            "kty": "RSA",
+            "kid": "test-key",
+            "use": "sig",
+            "alg": "RS256",
+            "n": b64(pub_numbers.n),
+            "e": b64(pub_numbers.e),
+        }
+        issuer = "http://keycloak.test/realms/sentinel-lab"
+        monkeypatch.setattr(auth.settings, "oidc_issuer_url", issuer)
+        monkeypatch.setattr(auth.settings, "oidc_client_id", "sentinel-lab")
+        monkeypatch.setattr(auth, "fetch_jwks", lambda iss: {"keys": [jwk]})
+
+        import time
+        token = jwt.encode(
+            {
+                "sub": "user-123",
+                "iss": issuer,
+                "aud": "sentinel-lab",
+                "exp": int(time.time()) + 300,
+                "email": "u@example.com",
+            },
+            priv_pem,
+            algorithm="RS256",
+            headers={"kid": "test-key"},
+        )
+        user = auth.get_current_user_from_token(token)
+        assert user.sub == "user-123"
+        assert user.email == "u@example.com"
+
+    def test_wrong_audience_rejected(self, monkeypatch):
+        from app.core import auth
+        from jose import jwt
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        from cryptography.hazmat.primitives import serialization
+        import base64, time
+
+        priv = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        priv_pem = priv.private_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PrivateFormat.PKCS8,
+            encryption_algorithm=serialization.NoEncryption(),
+        )
+        pn = priv.public_key().public_numbers()
+        def b64(n):
+            b = n.to_bytes((n.bit_length() + 7) // 8, "big")
+            return base64.urlsafe_b64encode(b).rstrip(b"=").decode()
+        jwk = {"kty": "RSA", "kid": "k", "n": b64(pn.n), "e": b64(pn.e)}
+        issuer = "http://keycloak.test/realms/sentinel-lab"
+        monkeypatch.setattr(auth.settings, "oidc_issuer_url", issuer)
+        monkeypatch.setattr(auth.settings, "oidc_client_id", "sentinel-lab")
+        monkeypatch.setattr(auth, "fetch_jwks", lambda iss: {"keys": [jwk]})
+
+        token = jwt.encode(
+            {"sub": "u", "iss": issuer, "aud": "wrong-client", "exp": int(time.time()) + 300},
+            priv_pem,
+            algorithm="RS256",
+            headers={"kid": "k"},
+        )
+        from fastapi import HTTPException
+        with pytest.raises(HTTPException) as exc:
+            auth.get_current_user_from_token(token)
+        assert exc.value.status_code == 401
