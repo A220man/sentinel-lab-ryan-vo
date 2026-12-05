@@ -1,8 +1,12 @@
-from typing import Optional
-from jose import jwt, JWTError
+import time
+from typing import Optional, Dict, Any
+
+import httpx
+from jose import jwt, jwk, JWTError
 from fastapi import Request, HTTPException, Depends
 from fastapi.security import OAuth2AuthorizationCodeBearer
 from pydantic import BaseModel
+
 from app.core.config import settings
 
 
@@ -22,54 +26,108 @@ oauth2_scheme = OAuth2AuthorizationCodeBearer(
 )
 
 
-def get_current_user(
-    token: str = Depends(oauth2_scheme),
-) -> KeycloakUser:
-    """Validate Keycloak JWT and return user payload.
+# Cache of realm signing keys keyed by issuer URL.
+_jwks_cache: Dict[str, Dict[str, Any]] = {}
 
-    Decodes without signature verification for development.
-    Production should verify against Keycloak JWKS endpoint.
+
+def fetch_jwks(issuer: str) -> Dict[str, Any]:
+    """Fetch (and cache) the OpenID Connect signing keys for a realm.
+
+    Kept as a module-level function so tests can substitute a fixture.
     """
+    cached = _jwks_cache.get(issuer)
+    if cached is not None:
+        return cached
+    url = f"{issuer.rstrip('/')}/protocol/openid-connect/certs"
+    resp = httpx.get(url, timeout=5.0)
+    resp.raise_for_status()
+    jwks = resp.json()
+    _jwks_cache[issuer] = jwks
+    return jwks
+
+
+def _unverified_payload(token: str) -> Dict[str, Any]:
+    """Development-only decode without signature verification.
+
+    Only used when no OIDC issuer is configured, so local development keeps
+    working without a running Keycloak instance.
+    """
+    return jwt.decode(token, "", options={"verify_signature": False}, algorithms=["RS256"])
+
+
+def verify_token(token: str) -> Dict[str, Any]:
+    """Verify a Keycloak JWT and return its claims.
+
+    When an issuer is configured the token signature is verified against the
+    realm JWKS and the standard `exp`, `iss` and `aud` claims are validated.
+    Without a configured issuer the token is decoded unverified for local dev.
+    """
+    issuer = settings.oidc_issuer_url
+    if not issuer:
+        return _unverified_payload(token)
+
     try:
+        jwks = fetch_jwks(issuer)
+    except Exception as e:  # network/HTTP/parse failure
+        raise HTTPException(
+            status_code=401,
+            detail=f"Unable to fetch signing keys: {e}",
+        )
+
+    try:
+        # Resolve the key by matching the token header `kid` against the JWKS.
+        header = jwt.get_unverified_header(token)
+        kid = header.get("kid")
+        key_data = None
+        for k in jwks.get("keys", []):
+            if k.get("kid") == kid:
+                key_data = k
+                break
+        if key_data is None:
+            raise HTTPException(
+                status_code=401,
+                detail="Signing key not found for token",
+            )
+        key = jwk.construct(key_data, algorithm="RS256")
         payload = jwt.decode(
             token,
-            options={"verify_signature": False},
+            key,
             algorithms=["RS256"],
+            audience=settings.oidc_client_id,
+            issuer=issuer,
+            options={"verify_aud": settings.oidc_client_id is not None},
         )
-        return KeycloakUser(
-            sub=str(payload["sub"]),
-            email=payload.get("email"),
-            preferred_username=payload.get("preferred_username"),
-            name=payload.get("name"),
-        )
+        return payload
+    except HTTPException:
+        raise
     except JWTError as e:
         raise HTTPException(
             status_code=401,
             detail=f"Invalid authentication credentials: {e}",
         )
+
+
+def _to_user(payload: Dict[str, Any]) -> KeycloakUser:
+    return KeycloakUser(
+        sub=str(payload["sub"]),
+        email=payload.get("email"),
+        preferred_username=payload.get("preferred_username"),
+        name=payload.get("name"),
+    )
+
+
+def get_current_user(
+    token: str = Depends(oauth2_scheme),
+) -> KeycloakUser:
+    """Validate Keycloak JWT and return user payload."""
+    return _to_user(verify_token(token))
 
 
 # Standalone version for use outside Depends (e.g., in route handlers manually)
 def get_current_user_from_token(token: str) -> KeycloakUser:
-    """Decode Keycloak JWT token without Depends wrapper.
+    """Decode/verify a Keycloak JWT token without the Depends wrapper.
 
     Used by route handlers that extract the token themselves
     (e.g., from Authorization header or cookies).
     """
-    try:
-        payload = jwt.decode(
-            token,
-            options={"verify_signature": False},
-            algorithms=["RS256"],
-        )
-        return KeycloakUser(
-            sub=str(payload["sub"]),
-            email=payload.get("email"),
-            preferred_username=payload.get("preferred_username"),
-            name=payload.get("name"),
-        )
-    except JWTError as e:
-        raise HTTPException(
-            status_code=401,
-            detail=f"Invalid authentication credentials: {e}",
-        )
+    return _to_user(verify_token(token))
