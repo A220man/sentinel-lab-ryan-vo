@@ -59,6 +59,27 @@ class TestAuthStatus:
         assert "issuer_url" in data
         assert "client_id" in data
 
+    def test_auth_status_configured_field(self):
+        """Verify the configured field indicates OIDC setup status."""
+        response = client.get("/auth/status")
+        assert response.status_code == 200
+        data = response.json()
+        assert "configured" in data
+        # Without issuer_url configured, should be False
+        assert data["configured"] is False
+        # With issuer_url set, should be True
+        from app.core.config import settings
+        settings.oidc_issuer_url = "http://localhost:8080/realms/test"
+        # Force re-read by creating new client
+        from fastapi.testclient import TestClient
+        from app.main import app as new_app
+        client2 = TestClient(new_app)
+        response2 = client2.get("/auth/status")
+        data2 = response2.json()
+        assert data2["configured"] is True
+        # Restore settings
+        settings.oidc_issuer_url = None
+
 
 class TestCourseEndpoints:
     def test_create_course(self):
