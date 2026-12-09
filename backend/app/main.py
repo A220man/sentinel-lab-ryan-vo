@@ -44,6 +44,7 @@ async def auth_status():
         "oidc_enabled": settings.oidc_enabled,
         "issuer_url": settings.oidc_issuer_url,
         "client_id": settings.oidc_client_id,
+        "configured": settings.oidc_enabled and settings.oidc_issuer_url is not None,
     }
 
 
