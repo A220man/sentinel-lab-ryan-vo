@@ -6,7 +6,9 @@ from math import ceil
 from datetime import datetime
 
 from app.core.database import get_db
+from app.core.auth import get_current_user
 from app.models import Course, Module, Lesson, Roadmap, RoadmapStep, CourseLevel, LessonType
+from app.core.auth import KeycloakUser
 from app.schemas import (
     CourseCreate, CourseUpdate, CourseResponse,
     ModuleCreate, ModuleUpdate, ModuleResponse,
@@ -102,7 +104,7 @@ def list_courses(
 
 
 @router.get("/courses/{course_id}", response_model=CourseResponse)
-def get_course(course_id: int, db: Session = Depends(get_db)):
+def get_course(course_id: int, db: Session = Depends(get_db), current_user: KeycloakUser = Depends(get_current_user)):
     course = db.query(Course).filter(Course.id == course_id).first()
     if not course:
         raise HTTPException(status_code=404, detail="Course not found")
