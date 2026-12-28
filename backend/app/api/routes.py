@@ -104,7 +104,7 @@ def list_courses(
 
 
 @router.get("/courses/{course_id}", response_model=CourseResponse)
-def get_course(course_id: int, db: Session = Depends(get_db), current_user: KeycloakUser = Depends(get_current_user)):
+def get_course(course_id: int, db: Session = Depends(get_db), ):
     course = db.query(Course).filter(Course.id == course_id).first()
     if not course:
         raise HTTPException(status_code=404, detail="Course not found")
