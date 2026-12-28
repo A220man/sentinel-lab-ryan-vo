@@ -131,3 +131,16 @@ def get_current_user_from_token(token: str) -> KeycloakUser:
     (e.g., from Authorization header or cookies).
     """
     return _to_user(verify_token(token))
+
+
+def get_current_user_optional(
+    token: str = Depends(oauth2_scheme),
+) -> Optional[KeycloakUser]:
+    """Optional auth: returns user if token present, else None.
+
+    Used for routes that work both with and without authentication.
+    """
+    try:
+        return get_current_user(token=token)
+    except HTTPException:
+        return None
